@@ -13,7 +13,7 @@ use std::{
 
 use clap::{Args, Parser, Subcommand, builder::PossibleValuesParser, builder::TypedValueParser};
 use flare_helios::{
-    engram::Storage,
+    engram::{Io, Storage},
     offload::{
         PoolOptions, PrefixCacheOffload, parse_drain_on_shutdown, parse_max_age,
         parse_pool_address, parse_size,
@@ -920,6 +920,13 @@ pub struct ServingOptions {
     )]
     pub no_embedding_table_resident_scales: bool,
 
+    /// Embedding row reads: `direct` bypasses the page cache and uses the row cache; `buffered`
+    /// reads through the kernel page cache, which survives restarts [default: direct].
+    #[arg(long, value_name = "MODE", help_heading = "Serving options",
+        value_parser = PossibleValuesParser::new(["direct", "buffered"])
+            .map(|value| if value == "direct" { Io::Direct } else { Io::Buffered }))]
+    pub embedding_table_io: Option<Io>,
+
     /// Disk workers per embedding table; shares a fixed I/O budget [default: 4 on Windows, 1 elsewhere].
     #[arg(long, value_name = "N", help_heading = "Advanced serving options",
         value_parser = PossibleValuesParser::new(["1", "2", "4", "8"]).map(|value| value.parse::<usize>().unwrap()))]
@@ -1149,6 +1156,12 @@ impl ServingOptions {
         if let Some(workers) = self.embedding_table_workers {
             options.extend(["--embedding-table-workers".into(), workers.to_string()]);
         }
+        if let Some(io) = self.embedding_table_io {
+            options.extend([
+                "--embedding-table-io".into(),
+                if io == Io::Direct { "direct" } else { "buffered" }.into(),
+            ]);
+        }
         if let Some(bytes) = self.embedding_table_cache_size {
             options.extend(["--embedding-table-cache-size".into(), bytes.to_string()]);
         }
@@ -1210,6 +1223,7 @@ impl ServingOptions {
                 None
             },
             embedding_table_workers: self.embedding_table_workers,
+            embedding_table_io: self.embedding_table_io,
             max_concurrency: self.max_concurrency.map(NonZeroUsize::get),
             mtp_draft_tokens: self.mtp_draft_tokens,
             history_drafts: if self.history_drafts {
@@ -1505,6 +1519,24 @@ mod tests {
             panic!("expected download")
         };
         assert_eq!(download.gpus, vec![0, 1]);
+    }
+
+    #[test]
+    fn embedding_table_io_reaches_loader_and_remote_arguments() {
+        use flare_helios::engram::Io;
+        assert_eq!(
+            run(&["flare", "run", "model.safetensors"]).load_options().embedding_table_io,
+            None
+        );
+        for (value, io) in [("direct", Io::Direct), ("buffered", Io::Buffered)] {
+            let args = run(&["flare", "run", "model.safetensors", "--embedding-table-io", value]);
+            assert_eq!(args.load_options().embedding_table_io, Some(io));
+            assert!(
+                args.rank_options()
+                    .windows(2)
+                    .any(|pair| pair[0] == "--embedding-table-io" && pair[1] == value)
+            );
+        }
     }
 
     #[test]

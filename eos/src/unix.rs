@@ -64,6 +64,20 @@ pub fn direct_reopen(file: &File) -> io::Result<File> {
     )
 }
 
+/// Reopen a file for buffered random reads: the kernel page cache serves and retains the
+/// bytes, and `POSIX_FADV_RANDOM` disables readahead that scattered row reads would waste.
+pub fn buffered_reopen(file: &File) -> io::Result<File> {
+    let reopened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC)
+        .open(Path::new(&format!("/proc/self/fd/{}", file.as_raw_fd())))?;
+    let result = unsafe { libc::posix_fadvise(reopened.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM) };
+    if result != 0 {
+        return Err(io::Error::from_raw_os_error(result));
+    }
+    Ok(reopened)
+}
+
 pub fn release_page_cache(file: &File) {
     unsafe {
         libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
@@ -167,6 +181,25 @@ pub fn raise_open_file_limit(desired: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffered_reopen_drops_direct_io_and_reads_the_same_bytes() {
+        use std::io::Read;
+        let dir = std::env::current_dir().unwrap().join("target");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("eos-buffered-{}.bin", std::process::id()));
+        let bytes: Vec<u8> = (0..8192u32).map(|i| (i * 7) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let direct = direct_file(&path, false).expect("filesystem must support O_DIRECT");
+        let flags = |file: &File| unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(flags(&direct) & libc::O_DIRECT, 0);
+        let mut buffered = buffered_reopen(&direct).unwrap();
+        assert_eq!(flags(&buffered) & libc::O_DIRECT, 0);
+        let mut read = Vec::new();
+        buffered.read_to_end(&mut read).unwrap();
+        assert_eq!(read, bytes);
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn raise_open_file_limit_never_lowers_and_respects_hard_limit() {

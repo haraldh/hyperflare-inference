@@ -26,6 +26,8 @@ pub struct LoadOptions {
     pub embedding_table_resident_scales: Option<bool>,
     /// Disk workers per table: four on Windows, one elsewhere. Share 128 slots and 8 MiB staging.
     pub embedding_table_workers: Option<usize>,
+    /// Read disk-backed embedding rows directly (default) or through the kernel page cache.
+    pub embedding_table_io: Option<crate::engram::Io>,
     pub max_concurrency: Option<usize>,
     pub mtp_draft_tokens: Option<usize>,
     pub history_drafts: Option<bool>,

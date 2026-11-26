@@ -1151,6 +1151,45 @@ mod tests {
     }
 
     #[test]
+    fn buffered_handles_gather_the_same_rows_without_a_row_cache() {
+        let path =
+            std::env::temp_dir().join(format!("helios-engram-buffered-{}.bin", std::process::id()));
+        let rows = 64;
+        let first = 4093;
+        let second = first + rows * 80 + 7;
+        let bytes: Vec<u8> = (0..second + rows * 10)
+            .map(|i| (i * 13 + i / 257) as u8)
+            .collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let planes = [
+            Plane { file: 0, offset: first as u64, nbytes: rows * 80, row_bytes: 80 },
+            Plane { file: 0, offset: second as u64, nbytes: rows * 10, row_bytes: 10 },
+        ];
+        let direct = open_file(&path).unwrap();
+        let buffered = crate::os::buffered_reopen(&direct).unwrap();
+        let stats = Arc::new(Stats::default());
+        let mut reader =
+            Reader::from_files(&[Arc::new(buffered)], &planes, false, 0, 32, stats.clone(), 1, false).unwrap();
+        let ids = [3i64, 63, -1, 3, 0];
+        let mut expected = Vec::new();
+        for plane in &planes {
+            for &id in &ids {
+                if id < 0 {
+                    expected.extend(std::iter::repeat_n(0, plane.row_bytes));
+                } else {
+                    let start = plane.offset as usize + id as usize * plane.row_bytes;
+                    expected.extend_from_slice(&bytes[start..start + plane.row_bytes]);
+                }
+            }
+        }
+        let mut output = vec![0xa5; ids.len() * 90];
+        reader.gather(&planes, &ids, &mut output).unwrap();
+        assert_eq!(output, expected);
+        assert_eq!(stats.resident_rows.load(Ordering::Relaxed), 0);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn warm_rows_avoid_disk_and_failed_misses_never_enter_the_cache() {
         let path =
             std::env::temp_dir().join(format!("helios-engram-cache-{}.bin", std::process::id()));

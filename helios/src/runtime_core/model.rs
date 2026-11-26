@@ -795,7 +795,15 @@ impl NativeModel {
                                 }
                                 std::collections::btree_map::Entry::Vacant(slot) => {
                                     let next = direct_files.len();
-                                    direct_files.push(files.direct_file(plane.file)?);
+                                    let direct = files.direct_file(plane.file)?;
+                                    direct_files.push(match options.embedding_table_io.unwrap_or_default() {
+                                        crate::engram::Io::Direct => direct,
+                                        crate::engram::Io::Buffered => std::sync::Arc::new(
+                                            crate::os::buffered_reopen(&direct).map_err(|e| {
+                                                format!("open embedding table for buffered reads: {e}")
+                                            })?,
+                                        ),
+                                    });
                                     *slot.insert(next)
                                 }
                             };
