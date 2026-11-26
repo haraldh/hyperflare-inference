@@ -148,6 +148,40 @@ class _GuardPickler(GuardsStatePickler):
 
 
 @contextmanager
+def same_architecture_packages(names):
+    """Accept compiled packages created on another of `names` while loading.
+
+    PyTorch rejects a package whose recorded GPU name differs from the current
+    device. Tensor-parallel preparation compiles each forward once and loads it on
+    every rank, so ranks on different board models with one compute capability
+    (such as RTX PRO 6000 Workstation and Max-Q) need the same artifacts. Every
+    other recorded version check still applies.
+    """
+    from dataclasses import replace
+    from torch._dynamo.package import SystemInfo
+
+    names = frozenset(names)
+    original = SystemInfo.check_compatibility
+
+    def check(self, other, device_type="cpu"):
+        if self.gpu_name in names and other.gpu_name in names:
+            other = replace(other, gpu_name=self.gpu_name)
+        return original(self, other, device_type)
+
+    SystemInfo.check_compatibility = check
+    try:
+        yield
+    finally:
+        SystemInfo.check_compatibility = original
+
+
+def _same_capability_gpu_names(device):
+    capability = torch.cuda.get_device_capability(device)
+    return tuple(torch.cuda.get_device_name(index) for index in range(torch.cuda.device_count())
+                 if torch.cuda.get_device_capability(index) == capability)
+
+
+@contextmanager
 def _guard_serialization():
     from torch._dynamo import guards
 
@@ -1116,7 +1150,8 @@ class ForwardCache:
 
     def _load(self, forward, path, *, required=False, before_run=None):
         with bind_device(self.device, freeze_tuning=self.options.get(
-                'triton.autotune_at_compile_time', False)), path.open('rb') as file:
+                'triton.autotune_at_compile_time', False)), path.open('rb') as file, \
+                same_architecture_packages(_same_capability_gpu_names(self.device)):
             artifact = torch.compiler.load_compiled_function(file)
         # Bound forwards remain live for the complete catalog. Collect young
         # deserialization temporaries here; scan the retained heap once at each
