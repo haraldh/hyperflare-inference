@@ -123,6 +123,11 @@ pub fn direct_file(path: &Path, write: bool) -> io::Result<File> {
     check_alignment(file)
 }
 
+/// Buffered embedding reads are a Linux page-cache mode; Windows keeps its direct handle.
+pub fn buffered_reopen(file: &File) -> io::Result<File> {
+    file.try_clone()
+}
+
 pub fn direct_reopen(file: &File) -> io::Result<File> {
     reopen_direct(file, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
 }
