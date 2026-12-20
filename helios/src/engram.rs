@@ -903,17 +903,17 @@ impl Requests {
 const ENGRAM_DISK_COALESCE_US: u64 = 5;
 
 const STAGING_FRAMES: usize = 2;
-const SPIN_ROUNDS: u32 = 1 << 12;
+const SPIN_ROUNDS: u32 = 256;
 
-/// Low-latency readiness wait backoff: bounded spin followed by `thread::yield_now()`
-/// (no `thread::sleep`, avoiding OS timer-slack wakeup quantization on the per-step path).
+/// Spin briefly for GPU updates. A yield can immediately reschedule the same
+/// worker, so sleep between checks when the GPU takes longer.
 #[inline]
 fn wait_backoff(spins: &mut u32) {
     if *spins < SPIN_ROUNDS {
         std::hint::spin_loop();
         *spins += 1;
     } else {
-        thread::yield_now();
+        thread::sleep(Duration::from_micros(10));
     }
 }
 
@@ -963,7 +963,7 @@ fn probe_published(count: impl Fn(&PublishedProbe) -> u64) {
 
 /// Shared step of `wait_published_u64` and `wait_published_u32`. Spins like `wait_backoff` first.
 /// After that, on Linux aarch64 with FEAT_WFxT and a generic timer of at least 10 kHz, it calls
-/// `park` with the absolute deadline of one `WFET` park on the caller's word; elsewhere it yields.
+/// `park` with the absolute deadline of one `WFET` park on the caller's word; elsewhere it sleeps briefly.
 #[inline]
 fn published_wait_step(spins: &mut u32, park: impl FnOnce(u64)) {
     if *spins < SPIN_ROUNDS {
@@ -985,7 +985,7 @@ fn published_wait_step(spins: &mut u32, park: impl FnOnce(u64)) {
     }
     #[cfg(not(all(target_arch = "aarch64", target_os = "linux")))]
     let _ = park;
-    thread::yield_now();
+    thread::sleep(Duration::from_micros(10));
 }
 
 /// One wait step for a 64-bit word the graph publishes from the GPU, after the caller saw `seen`.
