@@ -197,6 +197,7 @@ fn conversation(
     };
     let (reasoning_effort, reasoning_effort_score) =
         match options.get("reasoning_effort").filter(|v| !v.is_null()) {
+            None if frontend.prompt_encoder == PromptEncoder::DeepseekV41 => (Some(ReasoningEffort::Max), None),
             None => (Some(ReasoningEffort::High), None),
             Some(Json::String(value)) => (
                 Some(match value.as_str() {
