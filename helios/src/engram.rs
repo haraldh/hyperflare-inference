@@ -331,6 +331,16 @@ impl Storage {
     }
 }
 
+/// How disk-backed embedding rows are read. `Direct` bypasses the kernel page cache
+/// (`O_DIRECT`) and relies on the row cache; `Buffered` reads through the page cache, which
+/// keeps hot rows across restarts and yields its memory back under pressure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Io {
+    #[default]
+    Direct,
+    Buffered,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TableStoragePlan {
     pub(crate) resident: bool,
